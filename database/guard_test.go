@@ -255,48 +255,6 @@ func TestBotInput(t *testing.T) {
 	}
 }
 
-// TestReadyWindow 满员才进入 ready 倒计时，全员 ready 才算齐
-func TestReadyWindow(t *testing.T) {
-	room := CreateRoom(1, consts.GameTypeClassic)
-	defer deleteRoom(room)
-	room.MaxPlayers = 2
-	seated := getRoomPlayers(room.ID)
-	seated.Add(1)
-	room.Players = 1
-
-	SyncReady(room)
-	if info := ReadyStatus(room, 1); info.Required {
-		t.Fatal("未满员就要求 ready")
-	}
-
-	seated.Add(2)
-	room.Players = 2
-	SyncReady(room)
-	info := ReadyStatus(room, 1)
-	if !info.Required || info.Ready || info.AllReady {
-		t.Fatalf("满员后应要求 ready: %+v", info)
-	}
-	if got := SetReady(room, 1); got.ReadyNum != 1 || got.AllReady {
-		t.Fatalf("ready 计数不对: %+v", got)
-	}
-	if got := SetReady(room, 2); !got.AllReady {
-		t.Fatalf("全员 ready 后 AllReady 应为 true: %+v", got)
-	}
-
-	// 旁观者 ready 不算数
-	if got := SetReady(room, 99); got.ReadyNum != 2 || !got.AllReady {
-		t.Fatalf("旁观者的 ready 被算进去了: %+v", got)
-	}
-
-	// 人数回落则清空 ready 窗口
-	room.Players = 1
-	seated.Del(2)
-	SyncReady(room)
-	if info := ReadyStatus(room, 1); info.Required || len(room.Ready) != 0 {
-		t.Fatalf("人数回落后 ready 状态未清空: %+v", info)
-	}
-}
-
 // TestResumeStateKeepsSeat 牌局进行中掉线重连，回到牌桌而不是大厅
 func TestResumeStateKeepsSeat(t *testing.T) {
 	room := CreateRoom(1, consts.GameTypeClassic)

@@ -175,7 +175,6 @@ func CreateRoom(creator int64, t int) *Room {
 	}
 	roomPlayers.Set(room.ID, newMemberSet())
 	roomSpectators.Set(room.ID, newMemberSet())
-	room.Ready = map[int64]bool{}
 	rooms.Set(room.ID, room)
 	return room
 }
@@ -339,9 +338,17 @@ func JoinRoom(roomId, playerId int64) error {
 
 	room.ActiveTime = time.Now()
 
-	// 比赛服：每次进房重置积分。局间不再重置，输光后离房重进即可回满。
-	if room.Type == consts.GameTypeRoyalTexas {
+	// 比赛服：只在进入另一个房间时重置积分；同一房间重进保留积分，
+	// 输光后重进仍是观众，避免靠退出重进刷分。
+	if room.Type == consts.GameTypeRoyalTexas && player.EnterRoyalRoom(roomId) {
 		player.ResetPoints(consts.RoyalTexasStartAmount)
+	}
+
+	// 比赛服：积分低于门槛的玩家直接作为观众，不占座位
+	if room.Type == consts.GameTypeRoyalTexas && player.Points() < consts.RoyalTexasMinPoints {
+		getRoomSpectators(roomId).Add(playerId)
+		player.SetRoom(roomId, RoleSpectator)
+		return nil
 	}
 
 	//房间人数及状态检查
@@ -357,7 +364,6 @@ func JoinRoom(roomId, playerId int64) error {
 		}
 		player.SetRoom(roomId, role)
 	}
-	SyncReady(room)
 	return nil
 }
 
@@ -403,7 +409,22 @@ func backfill(room *Room) *Player {
 		return spectators[i].index < spectators[j].index
 	})
 
-	playerId := spectators[0].id
+	// 按加入顺序找第一个可以补位的观众。
+	// 比赛服：积分不足的观众不自动补位，需要离房重进把积分重置后才能再次上场。
+	var playerId int64
+	for _, s := range spectators {
+		if room.Type == consts.GameTypeRoyalTexas {
+			p := getPlayer(s.id)
+			if p == nil || p.Points() < consts.RoyalTexasMinPoints {
+				continue
+			}
+		}
+		playerId = s.id
+		break
+	}
+	if playerId == 0 {
+		return nil
+	}
 
 	spectatorsIds.Del(playerId)
 	getRoomPlayers(room.ID).Add(playerId)
@@ -412,7 +433,6 @@ func backfill(room *Room) *Player {
 	if player != nil {
 		player.SetRole(RolePlayer)
 	}
-	SyncReady(room)
 	return player
 }
 
@@ -447,8 +467,26 @@ func MoveToSpectatorLocked(room *Room, playerId int64) {
 	if p := getPlayer(playerId); p != nil {
 		p.SetRole(RoleSpectator)
 	}
-	delete(room.Ready, playerId)
-	SyncReady(room)
+	// 被降级的是房主时，把房主身份转给仍在座位上的玩家
+	if room.Creator == playerId {
+		transferCreatorLocked(room)
+	}
+}
+
+// transferCreatorLocked 把房主身份转给仍在座位上的玩家。
+// 调用方需持有房间锁；没有其他座位玩家时保持原值，等新玩家进房。
+func transferCreatorLocked(room *Room) {
+	playersIds := getRoomPlayers(room.ID)
+	if playersIds == nil || playersIds.Len() == 0 {
+		return
+	}
+	for _, k := range playersIds.IDs() {
+		room.Creator = k
+		if p := getPlayer(k); p != nil {
+			p.SetRole(RoleOwner)
+		}
+		return
+	}
 }
 
 func Kicking(roomId, playerId int64) {
@@ -486,23 +524,16 @@ func leaveRoom(room *Room, player *Player) {
 		room.Players--
 		player.SetRoom(0, "")
 		playersIds.Del(player.ID)
-		if playersIds.Len() > 0 && room.Creator == player.ID {
-			for _, k := range playersIds.IDs() {
-				room.Creator = k
-				if p := getPlayer(k); p != nil {
-					p.SetRole(RoleOwner)
-				}
-				break
-			}
-		}
 	}
 	spectatorsIds := getRoomSpectators(room.ID)
 	if spectatorsIds.Has(player.ID) {
 		player.SetRoom(0, "")
 		spectatorsIds.Del(player.ID)
 	}
-	delete(room.Ready, player.ID)
-	SyncReady(room)
+	// 离开者是房主（无论在座位还是观众）时，把房主身份转给仍在座位上的玩家
+	if room.Creator == player.ID {
+		transferCreatorLocked(room)
+	}
 	if playersIds.Len() == 0 && spectatorsIds.Len() == 0 {
 		deleteRoom(room)
 	}
@@ -625,89 +656,8 @@ func BroadcastChat(player *Player, prefix, content string, exclude ...int64) boo
 }
 
 // ============================================================================
-// 满员 ready 机制：房间满员后 30 秒内必须 ready，否则踢出，避免占座挂机。
+// 房间广播
 // ============================================================================
-
-// ReadyInfo 是一次 ready 状态查询的结果。
-type ReadyInfo struct {
-	Required bool // 房间满员且正在倒计时
-	Ready    bool // 本人是否已 ready
-	Expired  bool // 倒计时是否已结束
-	AllReady bool // 全员 ready
-	ReadyNum int
-	Total    int
-	Remain   int // 剩余秒数
-}
-
-// ReadyStatus 查询某个玩家视角的 ready 状态（内部加房间锁）。
-func ReadyStatus(room *Room, playerID int64) ReadyInfo {
-	if room == nil {
-		return ReadyInfo{}
-	}
-	room.Lock()
-	defer room.Unlock()
-	return readyStatusLocked(room, playerID)
-}
-
-func readyStatusLocked(room *Room, playerID int64) ReadyInfo {
-	// 只统计牌座上的玩家，旁观者 ready 不算数
-	seated := getRoomPlayers(room.ID)
-	readyNum := 0
-	for id := range room.Ready {
-		if seated.Has(id) {
-			readyNum++
-		}
-	}
-	info := ReadyInfo{Total: room.Players, ReadyNum: readyNum}
-	if room.Ready[playerID] && seated.Has(playerID) {
-		info.Ready = true
-	}
-	if room.State != consts.RoomStateWaiting || room.Players < room.MaxPlayers || room.ReadyUntil.IsZero() {
-		return info
-	}
-	info.Required = true
-	info.AllReady = readyNum >= room.Players
-	if remain := time.Until(room.ReadyUntil); remain > 0 {
-		info.Remain = int(remain.Seconds()) + 1
-	} else {
-		info.Expired = true
-	}
-	return info
-}
-
-// SetReady 记录玩家 ready，返回最新状态（内部加房间锁）。
-func SetReady(room *Room, playerID int64) ReadyInfo {
-	if room == nil {
-		return ReadyInfo{}
-	}
-	room.Lock()
-	defer room.Unlock()
-	if !getRoomPlayers(room.ID).Has(playerID) {
-		return readyStatusLocked(room, playerID) // 旁观者不能 ready
-	}
-	if room.Ready == nil {
-		room.Ready = map[int64]bool{}
-	}
-	room.Ready[playerID] = true
-	return readyStatusLocked(room, playerID)
-}
-
-// SyncReady 在人数/状态变化后维护 ready 窗口。调用方需持有房间锁。
-func SyncReady(room *Room) {
-	if room == nil {
-		return
-	}
-	if room.State == consts.RoomStateWaiting && room.Players > 0 && room.Players >= room.MaxPlayers {
-		if room.ReadyUntil.IsZero() {
-			room.ReadyUntil = time.Now().Add(consts.ReadyTimeout)
-		}
-		return
-	}
-	room.ReadyUntil = time.Time{}
-	for id := range room.Ready {
-		delete(room.Ready, id)
-	}
-}
 
 func BroadcastObject(roomId int64, object interface{}, exclude ...int64) {
 	room := getRoom(roomId)

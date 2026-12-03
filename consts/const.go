@@ -64,11 +64,11 @@ const (
 	// 比赛服专用：皇家德州（只用 6~A：6/7/8/9/10/J/Q/K/A）
 	GameTypeRoyalTexas = 10
 
-	// 皇家德州比赛服规则
+	// 皇家德州比赛服规则（盲注 200/100，其余流程与标准德州一致）
 	RoyalTexasStartAmount = 2000 // 进入房间时重置的初始积分（局间不再重置）
 	RoyalTexasBigBlind    = 200  // 大盲
 	RoyalTexasSmallBlind  = 100  // 小盲
-	RoyalTexasMinRaise    = 100  // 每次最小加注额（在跟注所需筹码之外再加）
+	RoyalTexasMinPoints   = 100  // 低于该积分转为观众（与小盲一致，即最低参与额度）
 	RoyalTexasMaxPlayers  = 6    // 人数上限 6 人（36 张牌，6 人共需 2×6+3+5=20 张）
 
 	RobTimeout         = 20 * time.Second
@@ -78,7 +78,6 @@ const (
 
 	// 防挂机/防刷房的时间参数
 	WaitingIdleTimeout = 5 * time.Minute  // 等待房间内无输入多久自动离房
-	ReadyTimeout       = 30 * time.Second // 满员后必须 ready 的时限，超时踢人
 	ReconnectWindow    = 60 * time.Second // 局内断线保留座位的时长，之后转托管
 	BotPace            = 2 * time.Second  // 托管出牌的节奏
 )

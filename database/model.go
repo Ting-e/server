@@ -86,17 +86,18 @@ type Player struct {
 	RoomID int64  `json:"roomId"`
 	Role   Role   `json:"role"`
 
-	mu         sync.Mutex
-	cs         *ConnState // 当前这一代连接；顶号会整体替换
-	read       bool
-	state      consts.StateID
-	online     bool
-	runGen     int64     // 状态机代际：顶号后旧状态机据此退出，避免两个协程抢同一个输入
-	baseName   string    // 净化后的基础名（展示名与之一致）
-	nameKey    string    // 同 IP 同名的排他键
-	lastActive time.Time // 最近一次有输入的时间，用于挂机检测
-	offlineAt  time.Time // 断线时间，用于重连窗口与托管
-	retired    bool      // 已被顶号作废，旧协程见到后立刻退出
+	mu              sync.Mutex
+	cs              *ConnState // 当前这一代连接；顶号会整体替换
+	read            bool
+	state           consts.StateID
+	online          bool
+	runGen          int64     // 状态机代际：顶号后旧状态机据此退出，避免两个协程抢同一个输入
+	baseName        string    // 净化后的基础名（展示名与之一致）
+	nameKey         string    // 同 IP 同名的排他键
+	lastActive      time.Time // 最近一次有输入的时间，用于挂机检测
+	offlineAt       time.Time // 断线时间，用于重连窗口与托管
+	retired         bool      // 已被顶号作废，旧协程见到后立刻退出
+	lastRoyalRoomID int64     // 最近一次重置过积分的皇家德州房间，用于防止重进刷分
 }
 
 // playerSnapshot 顶号时从旧玩家对象继承的字段（不含锁与连接）。
@@ -213,6 +214,19 @@ func (p *Player) ResetPoints(amount uint) {
 	amountMu.Lock()
 	p.Amount = amount
 	amountMu.Unlock()
+}
+
+// EnterRoyalRoom 记录玩家进入皇家德州房间。
+// 返回 true 表示这是进入另一个房间，调用方应重置积分；
+// 同一房间重进返回 false，保留当前积分，输光后重进仍是观战。
+func (p *Player) EnterRoyalRoom(roomID int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lastRoyalRoomID == roomID {
+		return false
+	}
+	p.lastRoyalRoomID = roomID
+	return true
 }
 
 func (p *Player) Write(bytes []byte) error {
@@ -647,28 +661,26 @@ type RoomGame interface {
 type Room struct {
 	sync.Mutex
 
-	ID                  int64          `json:"id"`
-	Type                int            `json:"type"`
-	Game                RoomGame       `json:"gameId"`
-	State               int            `json:"state"`
-	Players             int            `json:"players"`
-	Banker              int            `json:"banker"`
-	Robots              int            `json:"robots"`
-	Creator             int64          `json:"creator"`
-	ActiveTime          time.Time      `json:"activeTime"`
-	MaxPlayers          int            `json:"maxPlayers"`
-	Password            string         `json:"password"`
-	EnableChat          bool           `json:"enableChat"`
-	EnableLaiZi         bool           `json:"enableLaiZi"`
-	EnableSkill         bool           `json:"enableSkill"`
-	EnableLandlord      bool           `json:"enableLandlord"`
-	EnableDontShuffle   bool           `json:"enableDontShuffle"`
-	EnableShowIP        bool           `json:"enableShowIP"`
-	EnableJokerAsTarget bool           `json:"enableJokerAsTarget"`
-	UndercoverNum       int            `json:"undercoverNum"` // 卧底数量
-	BlankWordMode       bool           `json:"blankWordMode"` // 空白词模式
-	Ready               map[int64]bool `json:"ready"`         // 满员后的 ready 状态
-	ReadyUntil          time.Time      `json:"readyUntil"`    // ready 倒计时截止
+	ID                  int64     `json:"id"`
+	Type                int       `json:"type"`
+	Game                RoomGame  `json:"gameId"`
+	State               int       `json:"state"`
+	Players             int       `json:"players"`
+	Banker              int       `json:"banker"`
+	Robots              int       `json:"robots"`
+	Creator             int64     `json:"creator"`
+	ActiveTime          time.Time `json:"activeTime"`
+	MaxPlayers          int       `json:"maxPlayers"`
+	Password            string    `json:"password"`
+	EnableChat          bool      `json:"enableChat"`
+	EnableLaiZi         bool      `json:"enableLaiZi"`
+	EnableSkill         bool      `json:"enableSkill"`
+	EnableLandlord      bool      `json:"enableLandlord"`
+	EnableDontShuffle   bool      `json:"enableDontShuffle"`
+	EnableShowIP        bool      `json:"enableShowIP"`
+	EnableJokerAsTarget bool      `json:"enableJokerAsTarget"`
+	UndercoverNum       int       `json:"undercoverNum"` // 卧底数量
+	BlankWordMode       bool      `json:"blankWordMode"` // 空白词模式
 }
 
 // RoomInfo 是房间可变字段的瞬时快照。多个协程（房间输入循环、牌局驱动、后台清理）

@@ -1,11 +1,13 @@
 package texas
 
 import (
-	"github.com/ratel-online/core/util/poker"
 	"github.com/ratel-online/server/database"
 )
 
 func Init(room *database.Room) (game database.RoomGame, err error) {
+	if err := preparePlayers(room); err != nil {
+		return nil, err
+	}
 	if room.Game != nil {
 		return resetGame(room)
 	}
@@ -13,8 +15,10 @@ func Init(room *database.Room) (game database.RoomGame, err error) {
 }
 
 func createGame(room *database.Room) (database.RoomGame, error) {
-	base := poker.GetTexasBase()
+	rules := gameRulesOf(room)
+	base := rules.deck()
 	base.Shuffle(len(base), 1)
+	bigBlind, _ := rules.blindAmounts()
 
 	index := 0
 	roomPlayers := database.RoomPlayers(room.ID)
@@ -36,15 +40,17 @@ func createGame(room *database.Room) (database.RoomGame, error) {
 		BB:           0,
 		SB:           1,
 		Pool:         base[len(players)*2:],
-		MaxBetAmount: 20,
+		MaxBetAmount: bigBlind,
 		Round:        "start",
 	}
 	return game, nextRound(game)
 }
 
 func resetGame(room *database.Room) (database.RoomGame, error) {
-	base := poker.GetTexasBase()
+	rules := gameRulesOf(room)
+	base := rules.deck()
 	base.Shuffle(len(base), 1)
+	bigBlind, _ := rules.blindAmounts()
 	game := room.Game.(*database.Texas)
 
 	texasPlayers := make(map[int64]*database.TexasPlayer)
@@ -78,7 +84,7 @@ func resetGame(room *database.Room) (database.RoomGame, error) {
 		BB:           (game.BB + 1) % len(players),
 		SB:           (game.BB + 2) % len(players),
 		Pool:         base[len(players)*2:],
-		MaxBetAmount: 20,
+		MaxBetAmount: bigBlind,
 		Round:        "start",
 	}
 	return newGame, nextRound(newGame)

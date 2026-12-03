@@ -112,29 +112,6 @@ func (s *waiting) waitingForStart(player *database.Player, room *database.Room) 
 			return false, consts.ErrorsPlayerNotInRoom
 		}
 
-		// 满员 ready 倒计时：全员 ready 直接开局，超时未 ready 的直接踢
-		if info := database.ReadyStatus(room, player.ID); info.Required {
-			if info.AllReady {
-				if err := startGame(player, room); err != nil {
-					_ = player.WriteError(err)
-					continue
-				}
-				// 开局时可能因积分不足被转为观众，这种情况留在大厅
-				if !player.Role.Seated() {
-					access = false
-					continue
-				}
-				access = true
-				break
-			}
-			if info.Expired && !info.Ready {
-				database.Broadcast(room.ID, fmt.Sprintf("%s was removed for not readying in %d seconds.\n",
-					player.Name, int(consts.ReadyTimeout.Seconds())))
-				s.Kicking(player)
-				return false, consts.ErrorsExist
-			}
-		}
-
 		signal, err := player.AskForStringWithoutTransaction(time.Second)
 		if err != nil && err != consts.ErrorsTimeout {
 			return access, err
@@ -158,15 +135,6 @@ func (s *waiting) waitingForStart(player *database.Player, room *database.Room) 
 
 		if segments[0] == "ls" || segments[0] == "v" {
 			viewRoomPlayers(room, player)
-			continue
-		}
-		if segments[0] == "ready" || segments[0] == "r" {
-			if info := database.ReadyStatus(room, player.ID); !info.Required {
-				_ = player.WriteString("Room is not full yet, no need to ready.\n")
-				continue
-			}
-			info := database.SetReady(room, player.ID)
-			database.Broadcast(room.ID, fmt.Sprintf("%s is ready (%d/%d)\n", player.Name, info.ReadyNum, info.Total))
 			continue
 		}
 
@@ -332,7 +300,6 @@ func startGame(player *database.Player, room *database.Room) (err error) {
 		return err
 	}
 	room.State = consts.RoomStateRunning
-	database.SyncReady(room) // 开局后清掉 ready 窗口
 	return nil
 }
 
@@ -343,18 +310,10 @@ func viewRoomPlayers(room *database.Room, currPlayer *database.Player) {
 	buf.WriteString("Players:\n")
 	for playerId := range database.RoomPlayers(info.ID) {
 		player := database.GetPlayer(playerId)
-		readyFlag := ""
-		if ready := database.ReadyStatus(room, playerId); ready.Required {
-			if ready.Ready {
-				readyFlag = " [ready]"
-			} else {
-				readyFlag = " [not ready]"
-			}
-		}
 		if info.EnableShowIP {
-			buf.WriteString(fmt.Sprintf("%s [%s], score: %d, id: %d, ip: %s%s\n", player.Name, player.Role, player.Amount, player.ID, maskIP(player.IP), readyFlag))
+			buf.WriteString(fmt.Sprintf("%s [%s], score: %d, id: %d, ip: %s\n", player.Name, player.Role, player.Amount, player.ID, maskIP(player.IP)))
 		} else {
-			buf.WriteString(fmt.Sprintf("%s [%s], score: %d, id: %d%s\n", player.Name, player.Role, player.Amount, player.ID, readyFlag))
+			buf.WriteString(fmt.Sprintf("%s [%s], score: %d, id: %d\n", player.Name, player.Role, player.Amount, player.ID))
 		}
 	}
 
